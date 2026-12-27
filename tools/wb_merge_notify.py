@@ -6,9 +6,13 @@
 免费额度用满还看不到全貌。工作流里把两个脚本自带的推送关掉（WORKBUDDY_NOTIFY=0），
 统一由本脚本发一条：
   · 标题：国内积分 + 各国际账号积分
-  · 正文：国内签到/成长/到期预警、国际逐账号积分与保活、7 天内到期提示
+  · 正文：国内签到/成长、国际逐账号积分与保活、按账号归属的到期提醒
 
-只读日志文件，不调用任何业务接口；没有 SERVERCHAN_SENDKEY 时静默跳过。
+到期提醒从 /tmp/points.md（wb_points_detail 的产物）重建，因为日志里那行 ⏰ 汇总
+没有账号归属，看的人不知道是哪个号要过期。
+
+只读日志与 points.md，不调用任何业务接口；没有 SERVERCHAN_SENDKEY 时静默跳过。
+WB_DRY=1 时只打印正文不发送。
 """
 import os
 import re
@@ -18,7 +22,7 @@ import requests
 
 TITLE_LIMIT = 30
 CN_PAT = re.compile(r"💰 积分|⏰|🌱 成长|✅签到|⚠️|🎁领奖|🏁|❌|失败")
-INTL_PAT = re.compile(r"💰 积分 [\d.]+ →|⚠️ 保活|✅ 保活|连登 \d+ 天")
+INDL_PAT = None
 
 
 def read(path):
@@ -88,7 +92,50 @@ def intl_report(lines):
     return out
 
 
-def expiring(lines):
+def mask_phone(p):
+    p = p.strip()
+    return p[:3] + "****" + p[-4:] if len(p) >= 11 else p
+
+
+ACC_PAT = re.compile(r"\*\*(\d{6,})\*\* 合计剩余 \*\*([\d.]+)\*\*")
+ROW_PAT = re.compile(
+    r"^\|\s*(\d{4}-\d\d-\d\d)\s+[\d:]+\s*\|\s*([^|]+?)\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)\s*\|\s*(\d+)\s*天\s*\|")
+
+
+def points_by_account(path="/tmp/points.md"):
+    """把 wb_points_detail 写的 markdown 拆成 {手机号: [(日期, 剩余, 天数)]}。
+
+    只用来给「到期提醒」配上账号归属——原来那行 ⏰ 汇总没有账号，看的人不知道
+    是哪个号要过期。
+    """
+    accs, cur = {}, None
+    for ln in read(path):
+        m = ACC_PAT.search(ln)
+        if m:
+            cur = m.group(1)
+            accs[cur] = []
+            continue
+        r = ROW_PAT.match(ln.strip())
+        if r and cur:
+            accs[cur].append((r.group(1), float(r.group(3)), int(r.group(5))))
+    return accs
+
+
+def expiry_lines(accs):
+    out = []
+    for phone, rows in accs.items():
+        soon = sorted([r for r in rows if r[2] <= 7 and r[1] > 0], key=lambda r: (r[0], -r[1]))
+        if not soon:
+            out.append("%s：7 天内无到期积分" % mask_phone(phone))
+            continue
+        parts = ["%s 到期 %g 分（%d 天后）" % (d[5:], amt, days) for d, amt, days in soon]
+        total = sum(x[1] for x in soon)
+        out.append("%s：%s｜7 天内共 %d 批 %g 分" % (
+            mask_phone(phone), "｜".join(parts), len(soon), total))
+    return out
+
+
+def expiring_fallback(lines):
     for ln in lines:
         if "7 天内共" in ln or "⏰" in ln:
             return strip_ts(ln).replace("⏰ ", "")
@@ -108,14 +155,29 @@ def main():
     title = "WorkBuddy 签到 %s" % (
         "积分 %s" % total.group(1) if total else "已完成")
 
-    body = ["## 国内", ""]
+    accs = points_by_account()
+    cn_head = "## 国内"
+    if accs:
+        cn_head += " " + "、".join(mask_phone(p) for p in accs)
+    body = [cn_head, ""]
     body += ["- " + l.replace("[账号1] ", "") for l in cn[:8]] or ["- （无输出）"]
     body += ["", "## 国际", ""]
     body += ["- " + l for l in intl] or ["- （无输出）"]
-    soon = expiring(cn)
+    soon = expiry_lines(accs)
+    if not soon:
+        line = expiring_fallback(cn)
+        if line:
+            soon = ["国内：" + line]
     if soon:
-        body += ["", "## 到期提醒", "", "- " + soon]
+        body += ["", "## 到期提醒", ""]
+        body += ["- " + l for l in soon]
+    body += ["", "> 到期明细目前只覆盖国内账号（积分包接口只对国内调了），国际账号无到期数据。"]
     body += ["", "---", "详情：https://github.com/qishangjh/WorkBuddy-Daily/blob/main/status.md"]
+
+    if os.environ.get("WB_DRY"):
+        print("TITLE: " + title)
+        print("\n".join(body))
+        return 0
 
     try:
         r = requests.post(
