@@ -2,6 +2,7 @@ name: 🌱 WorkBuddy Daily
 
 # 公开仓库版：令牌不落明文，用 WB_SEED 派生的密钥加密后存成 .wb_state.enc。
 # 首次只需在仓库 Secrets 里放一个 WB_SEED，之后令牌轮换由工作流自己加解密维护。
+# 推送渠道凭据（如 Server酱 SendKey）也存在同一个密文的 notify 段，由 env 步骤注入。
 
 on:
   schedule:
