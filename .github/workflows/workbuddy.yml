@@ -3,6 +3,7 @@ name: 🌱 WorkBuddy Daily
 # 公开仓库版：令牌不落明文，用 WB_SEED 派生的密钥加密后存成 .wb_state.enc。
 # 首次只需在仓库 Secrets 里放一个 WB_SEED，之后令牌轮换由工作流自己加解密维护。
 # 推送渠道凭据（如 Server酱 SendKey）也存在同一个密文的 notify 段，由 env 步骤注入。
+# 两个上游脚本自带的推送一律关闭（WORKBUDDY_NOTIFY=0），统一由「合并推送到微信」发一条。
 
 on:
   schedule:
@@ -14,7 +15,7 @@ on:
   push:                       # 部署调试用：改工作流/脚本的推送可直接触发一次
     branches: [main]
     paths-ignore:
-      - ".wb_state.enc"       # 状态快照自身的提交不触发（提交信息另带 [skip ci]）
+      - ".wb_state.enc"       # 状态快照自身不触发（提交信息另带 [skip ci]）
       - "status.md"           # 状态页提交不触发
       - "**.md"
 
@@ -36,6 +37,8 @@ jobs:
       # 每轮白等约 3.5 分钟。注意：脚本把活动任务当一个整块开关，
       # 列任一 code 即跳过全部活动任务；以后有新活动删掉这行即可恢复。
       WORKBUDDY_SKIP_TASKS: "campaign_starbucks_2026,campaign_reporter_2026"
+      # 关闭两个脚本自带的推送，改由下面的合并步骤发一条，省 Server酱 每日 5 条额度
+      WORKBUDDY_NOTIFY: "0"
 
     steps:
       - name: Checkout
@@ -84,6 +87,12 @@ jobs:
         run: |
           python3 tools/wb_points_detail.py /tmp/points.md 2>&1 | tail -5 || true
 
+      - name: 合并推送到微信（Server酱）
+        # 国内 + 国际 汇总成一条，避免两个脚本各推一条吃掉免费额度
+        if: always()
+        run: |
+          python3 tools/wb_merge_notify.py 2>&1 | tee /tmp/push.log || true
+
       - name: Persist token state (encrypted only)
         if: always()
         run: |
@@ -118,12 +127,17 @@ jobs:
             echo
             echo "## 国内版"
             echo '```'
-            grep -hE "💰 积分|⏰|🌱 成长|✅签到|⚠️|🎁领奖|🏁|抽奖|补签|推送|❌|失败" /tmp/cn.log 2>/dev/null | redact | tail -30 || true
+            grep -hE "💰 积分|⏰|🌱 成长|✅签到|⚠️|🎁领奖|🏁|抽奖|补签|❌|失败" /tmp/cn.log 2>/dev/null | redact | tail -30 || true
             echo '```'
             echo
             echo "## 国际版"
             echo '```'
             grep -hE "积分|领取|连登|保活|失败" /tmp/intl.log 2>/dev/null | redact | tail -15 || true
+            echo '```'
+            echo
+            echo "## 推送"
+            echo '```'
+            cat /tmp/push.log 2>/dev/null || echo "（未执行）"
             echo '```'
             echo
             cat /tmp/points.md 2>/dev/null || echo "（本轮未取到积分明细）"
