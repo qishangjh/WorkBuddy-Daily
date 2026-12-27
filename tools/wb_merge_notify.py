@@ -5,13 +5,13 @@
 上游两个脚本各自推送（国内推 Server酱、国际推企业微信/PushPlus），分开推会把
 免费额度用满还看不到全貌。工作流里把两个脚本自带的推送关掉（WORKBUDDY_NOTIFY=0），
 统一由本脚本发一条：
-  · 标题：国内积分 + 各国际账号积分
-  · 正文：国内签到/成长、国际逐账号积分与保活、按账号归属的到期提醒
+  · 标题：国内积分
+  · 正文：国内签到/成长、国际逐账号积分与保活、按国内/国际分区的到期提醒
 
 到期提醒从 /tmp/points.md（wb_points_detail 的产物）重建，因为日志里那行 ⏰ 汇总
 没有账号归属，看的人不知道是哪个号要过期。
 
-只读日志与 points.md，不调用任何业务接口；没有 SERVERCHAN_SENDKEY 时静默跳过。
+只读日志与 points.md，不调用业务接口；没有 SERVERCHAN_SENDKEY 时静默跳过。
 WB_DRY=1 时只打印正文不发送。
 """
 import os
@@ -22,7 +22,6 @@ import requests
 
 TITLE_LIMIT = 30
 CN_PAT = re.compile(r"💰 积分|⏰|🌱 成长|✅签到|⚠️|🎁领奖|🏁|❌|失败")
-INDL_PAT = None
 
 
 def read(path):
@@ -97,22 +96,27 @@ def mask_phone(p):
     return p[:3] + "****" + p[-4:] if len(p) >= 11 else p
 
 
-ACC_PAT = re.compile(r"\*\*(\d{6,})\*\* 合计剩余 \*\*([\d.]+)\*\*")
+ACC_PAT = re.compile(r"\*\*(.+?)\*\* 合计剩余 \*\*([\d.]+)\*\*")
 ROW_PAT = re.compile(
     r"^\|\s*(\d{4}-\d\d-\d\d)\s+[\d:]+\s*\|\s*([^|]+?)\s*\|\s*([\d.]+)\s*\|\s*([\d.]+)\s*\|\s*(\d+)\s*天\s*\|")
 
 
 def points_by_account(path="/tmp/points.md"):
-    """把 wb_points_detail 写的 markdown 拆成 {手机号: [(日期, 剩余, 天数)]}。
+    """把 wb_points_detail 写的 markdown 拆成 {(国内/国际, 账号): [(日期, 剩余, 天数)]}。
 
-    只用来给「到期提醒」配上账号归属——原来那行 ⏰ 汇总没有账号，看的人不知道
-    是哪个号要过期。
+    只用来给「到期提醒」配上账号归属——日志里那行 ⏰ 汇总没有账号，看的人不知道
+    是哪个号要过期。国内账号是手机号，国际账号是昵称（JH G / Qishan）。
     """
-    accs, cur = {}, None
+    accs, cur, sec = {}, None, "国内"
     for ln in read(path):
+        h = re.match(r"^##\s*(.+)", ln)
+        if h:
+            sec = "国际" if "国际" in h.group(1) else "国内"
+            cur = None
+            continue
         m = ACC_PAT.search(ln)
         if m:
-            cur = m.group(1)
+            cur = (sec, m.group(1).strip())
             accs[cur] = []
             continue
         r = ROW_PAT.match(ln.strip())
@@ -121,17 +125,23 @@ def points_by_account(path="/tmp/points.md"):
     return accs
 
 
+def short_label(sec, label):
+    if sec == "国内" and label.isdigit():
+        return "国内 " + mask_phone(label)
+    return sec + " " + label
+
+
 def expiry_lines(accs):
     out = []
-    for phone, rows in accs.items():
+    for (sec, label), rows in accs.items():
         soon = sorted([r for r in rows if r[2] <= 7 and r[1] > 0], key=lambda r: (r[0], -r[1]))
         if not soon:
-            out.append("%s：7 天内无到期积分" % mask_phone(phone))
+            out.append("%s：7 天内无到期积分" % short_label(sec, label))
             continue
         parts = ["%s 到期 %g 分（%d 天后）" % (d[5:], amt, days) for d, amt, days in soon]
         total = sum(x[1] for x in soon)
         out.append("%s：%s｜7 天内共 %d 批 %g 分" % (
-            mask_phone(phone), "｜".join(parts), len(soon), total))
+            short_label(sec, label), "｜".join(parts), len(soon), total))
     return out
 
 
@@ -157,8 +167,9 @@ def main():
 
     accs = points_by_account()
     cn_head = "## 国内"
-    if accs:
-        cn_head += " " + "、".join(mask_phone(p) for p in accs)
+    cn_labels = [lab for (sec, lab) in accs if sec == "国内"]
+    if cn_labels:
+        cn_head += " " + "、".join(mask_phone(x) if x.isdigit() else x for x in cn_labels)
     body = [cn_head, ""]
     body += ["- " + l.replace("[账号1] ", "") for l in cn[:8]] or ["- （无输出）"]
     body += ["", "## 国际", ""]
@@ -169,9 +180,10 @@ def main():
         if line:
             soon = ["国内：" + line]
     if soon:
-        body += ["", "## 到期提醒", ""]
+        body += ["", "## 到期提醒（7 天内）", ""]
         body += ["- " + l for l in soon]
-    body += ["", "> 到期明细目前只覆盖国内账号（积分包接口只对国内调了），国际账号无到期数据。"]
+    if not any(sec == "国际" for (sec, _) in accs):
+        body += ["", "> 国际账号本轮未取到到期明细。"]
     body += ["", "---", "详情：https://github.com/qishangjh/WorkBuddy-Daily/blob/main/status.md"]
 
     if os.environ.get("WB_DRY"):
