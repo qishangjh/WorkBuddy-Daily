@@ -5,11 +5,12 @@
 背景：公开仓库里令牌不能明文出现；而 Actions 每次运行都会轮换刷新令牌（RT），
 不落库的话第二次运行就会 invalid_grant。折中做法：
   · 令牌状态用 WB_SEED 派生的密钥加密后提交为 .wb_state.enc（密文，公开无害）；
-  · WB_SEED 放在 Secrets 里，只在首次粘贴一次。
+  · WB_SEED 放在 Secrets 里，只在首次粘贴一次。首轮跑完原 RT 即被吊销，
+    Secret 里那份就成了"死令牌"，仅剩解密密钥的用途，泄露也无价值。
 
 用法：
   WB_SEED=... python3 tools/wb_cloud_state.py restore   # 解密状态；无密文则用种子初始化
-  python3 tools/wb_cloud_state.py env                   # 组装 WORKBUDDY_INTL_TOKENS 到 $GITHUB_ENV
+  python3 tools/wb_cloud_state.py env                   # 组装 WORKBUDDY_INTL_TOKENS / 推送凭据到 $GITHUB_ENV
   WB_SEED=... python3 tools/wb_cloud_state.py save      # 把当前令牌池加密写入 .wb_state.enc
 
 加密：HMAC-SHA256 计数器流 + HMAC 认证标签，纯标准库（无需第三方密码学包）。
@@ -26,14 +27,23 @@ STATE_FILE = ".wb_state.enc"
 CN_FILE = "wb_refresh_tokens.json"
 INTL_FILE = "wb_intl_tokens.json"
 NOTES_FILE = "wb_intl_notes.json"
+# 推送渠道凭据（Server酱 / WxPusher 等）与令牌同等敏感，一起加密存进密文，
+# 由 env 子命令注入到 $GITHUB_ENV，避免在公开仓库或工作流里出现明文。
+NOTIFY_FILE = "wb_notify.json"
 _MAGIC = b"WB1"
+
+
+def fail(msg):
+    """以 GitHub Actions 注解形式报错，运行页的 Annotations 里能直接看到原因。"""
+    print("::error::%s" % msg)
+    sys.exit(1)
 
 
 # ---------- 加解密 ----------
 def derive_key(seed):
     s = (seed or "").strip()
     if not s:
-        raise SystemExit("[state] 缺少 WB_SEED（仓库 Settings → Secrets → Actions 中添加）")
+        fail("缺少 WB_SEED：仓库 Settings → Secrets and variables → Actions 里没有名为 WB_SEED 的 Secret")
     return hashlib.sha256(("wb-state-v1|" + s).encode("utf-8")).digest()
 
 
@@ -93,7 +103,11 @@ def write_state(state):
         json.dump(state.get("intl") or {}, fh, ensure_ascii=False, indent=2)
     with open(NOTES_FILE, "w", encoding="utf-8") as fh:
         json.dump(state.get("notes") or {}, fh, ensure_ascii=False, indent=2)
-    for p in (CN_FILE, INTL_FILE):
+    notify = state.get("notify") or {}
+    if notify:
+        with open(NOTIFY_FILE, "w", encoding="utf-8") as fh:
+            json.dump(notify, fh, ensure_ascii=False, indent=2)
+    for p in (CN_FILE, INTL_FILE, NOTIFY_FILE):
         try:
             os.chmod(p, 0o600)
         except OSError:
@@ -109,7 +123,8 @@ def read_state():
         except Exception:
             return {}
 
-    return {"cn": load(CN_FILE), "intl": load(INTL_FILE), "notes": load(NOTES_FILE)}
+    return {"cn": load(CN_FILE), "intl": load(INTL_FILE),
+            "notes": load(NOTES_FILE), "notify": load(NOTIFY_FILE)}
 
 
 # ---------- 子命令 ----------
@@ -120,8 +135,8 @@ def cmd_restore():
             try:
                 state = json.loads(gzip.decompress(unseal(key, fh.read())).decode("utf-8"))
             except ValueError as exc:
-                raise SystemExit("[state] %s\n        处理：把 WB_SEED 改成与 .wb_state.enc 配套的那串；"
-                                 "若确实换了密钥，删除 .wb_state.enc 后重新用种子初始化。" % exc)
+                fail("%s（当前 WB_SEED 长度 %d）。处理：重新粘贴与 .wb_state.enc 配套的那串，"
+                     "注意首尾字符与空格；确实换过密钥则先删除 .wb_state.enc" % (exc, len(os.environ.get("WB_SEED", "").strip())))
         src = "密文状态 %s" % STATE_FILE
     else:
         state = parse_seed(os.environ.get("WB_SEED"))
@@ -130,8 +145,7 @@ def cmd_restore():
     print("[state] 来源: %s" % src)
     print("[state] 国内账号 %d 个 / 国际账号 %d 个" % (len(state.get("cn") or {}), len(state.get("intl") or {})))
     if not state.get("cn") and not state.get("intl"):
-        print("::error::状态为空：WB_SEED 未配置或格式不对")
-        return 1
+        fail("状态为空：解密结果里没有账号，检查 WB_SEED 是否为本仓库配套的那串")
     return 0
 
 
@@ -142,8 +156,9 @@ def cmd_save():
     blob = seal(key, plain)
     with open(STATE_FILE, "wb") as fh:
         fh.write(blob)
-    print("[state] 已加密写出 %s（%d 字节，国内 %d / 国际 %d）"
-          % (STATE_FILE, len(blob), len(state.get("cn") or {}), len(state.get("intl") or {})))
+    print("[state] 已加密写出 %s（%d 字节，国内 %d / 国际 %d / 推送 %d）"
+          % (STATE_FILE, len(blob), len(state.get("cn") or {}), len(state.get("intl") or {}),
+             len(state.get("notify") or {})))
     return 0
 
 
@@ -166,7 +181,29 @@ def cmd_env():
     # 国内版：令牌池非空时脚本自己读池，无需注入环境变量
     cn = state.get("cn") or {}
     print("[env] 国内版账号 %d 个（走令牌池 %s）" % (len(cn), CN_FILE))
+    # 推送渠道凭据：从密文的 notify 段注入，值本身不打印
+    notify = state.get("notify") or {}
+    if notify:
+        if path:
+            with open(path, "a", encoding="utf-8") as fh:
+                for key, val in notify.items():
+                    val = str(val or "").strip()
+                    if val:
+                        fh.write("%s=%s\n" % (key, val))
+        _mask(notify)
+        print("[env] 推送渠道 %d 项已注入：%s" % (
+            len([v for v in notify.values() if str(v or "").strip()]), ", ".join(sorted(notify))))
+    else:
+        print("[env] 未配置推送渠道（密文里没有 notify 段）")
     return 0
+
+
+def _mask(notify):
+    """让 Actions 日志对凭据本身打码。"""
+    for val in notify.values():
+        val = str(val or "").strip()
+        if len(val) >= 8:
+            print("::add-mask::%s" % val)
 
 
 def main(argv):
