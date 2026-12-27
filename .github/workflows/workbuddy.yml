@@ -14,6 +14,7 @@ on:
     branches: [main]
     paths-ignore:
       - ".wb_state.enc"       # 状态快照自身的提交不触发（提交信息另带 [skip ci]）
+      - "status.md"           # 状态页提交不触发
       - "**.md"
 
 permissions:
@@ -67,10 +68,14 @@ jobs:
 
       - name: Run WorkBuddy（国内版）
         # 国内版脚本在令牌池非空时直接从 wb_refresh_tokens.json 读账号
-        run: python3 workbuddy_daily.py
+        run: |
+          set -o pipefail
+          python3 workbuddy_daily.py 2>&1 | tee /tmp/cn.log
 
       - name: Run WorkBuddy Intl（国际版）
-        run: python3 workbuddy_intl_daily.py
+        run: |
+          set -o pipefail
+          python3 workbuddy_intl_daily.py 2>&1 | tee /tmp/intl.log
 
       - name: Persist token state (encrypted only)
         if: always()
@@ -89,5 +94,37 @@ jobs:
             echo "令牌状态无变化"
           else
             git commit -m "state: 令牌状态加密快照 [skip ci]"
+            git push
+          fi
+
+      - name: 更新状态页 status.md
+        # 把每次运行的签到/积分/成长结果写成可直接在手机上看的页面。
+        # 只摘取关键行，并把 40 字符以上的疑似令牌串替换掉，永不写入明文凭据。
+        if: always()
+        run: |
+          set -e
+          redact() { sed -E 's/^\[[0-9:]+\][ ]*//; s/[A-Za-z0-9_\.\-]{40,}/[REDACTED]/g'; }
+          {
+            echo "# 🌱 WorkBuddy 状态"
+            echo
+            echo "最近一次云端运行：$(date '+%Y-%m-%d %H:%M:%S')（北京时间，run #${{ github.run_number }}）"
+            echo
+            echo "## 国内版"
+            echo '```'
+            grep -hE "💰 积分|🌱 成长|✅签到|⚠️|🎁领奖|🏁|抽奖|补签|❌|失败" /tmp/cn.log 2>/dev/null | redact | tail -30 || true
+            echo '```'
+            echo
+            echo "## 国际版"
+            echo '```'
+            grep -hE "积分|领取|连登|保活|失败" /tmp/intl.log 2>/dev/null | redact | tail -15 || true
+            echo '```'
+          } > status.md
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add status.md
+          if git diff --cached --quiet; then
+            echo "状态页无变化"
+          else
+            git commit -m "status: 更新运行状态页 [skip ci]"
             git push
           fi
