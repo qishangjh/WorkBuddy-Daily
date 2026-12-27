@@ -25,6 +25,10 @@ jobs:
     env:
       TZ: Asia/Shanghai
       WB_SEED: ${{ secrets.WB_SEED }}
+      # 星巴克协作 / 记者节福利 两个活动已结束，但接口仍下发任务、判据永不落库，
+      # 每轮白等约 3.5 分钟。注意：脚本把活动任务当一个整块开关，
+      # 列任一 code 即跳过全部活动任务；以后有新活动删掉这行即可恢复。
+      WORKBUDDY_SKIP_TASKS: "campaign_starbucks_2026,campaign_reporter_2026"
 
     steps:
       - name: Checkout
