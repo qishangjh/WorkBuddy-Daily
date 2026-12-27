@@ -77,6 +77,12 @@ jobs:
           set -o pipefail
           python3 workbuddy_intl_daily.py 2>&1 | tee /tmp/intl.log
 
+      - name: 积分过期明细
+        # 只读查询，不消耗积分：逐包列出剩余与到期日，写进 /tmp/points.md
+        if: always()
+        run: |
+          python3 tools/wb_points_detail.py /tmp/points.md 2>&1 | tail -5 || true
+
       - name: Persist token state (encrypted only)
         if: always()
         run: |
@@ -111,13 +117,15 @@ jobs:
             echo
             echo "## 国内版"
             echo '```'
-            grep -hE "💰 积分|🌱 成长|✅签到|⚠️|🎁领奖|🏁|抽奖|补签|❌|失败" /tmp/cn.log 2>/dev/null | redact | tail -30 || true
+            grep -hE "💰 积分|⏰|🌱 成长|✅签到|⚠️|🎁领奖|🏁|抽奖|补签|推送|❌|失败" /tmp/cn.log 2>/dev/null | redact | tail -30 || true
             echo '```'
             echo
             echo "## 国际版"
             echo '```'
             grep -hE "积分|领取|连登|保活|失败" /tmp/intl.log 2>/dev/null | redact | tail -15 || true
             echo '```'
+            echo
+            cat /tmp/points.md 2>/dev/null || echo "（本轮未取到积分明细）"
           } > status.md
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
