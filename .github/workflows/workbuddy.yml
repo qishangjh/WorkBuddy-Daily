@@ -10,6 +10,11 @@ on:
     - cron: "17 4 * * *"
     - cron: "37 15 * * *"
   workflow_dispatch:          # 手动触发
+  push:                       # 部署调试用：改工作流/脚本的推送可直接触发一次
+    branches: [main]
+    paths-ignore:
+      - ".wb_state.enc"       # 状态快照自身的提交不触发（提交信息另带 [skip ci]）
+      - "**.md"
 
 permissions:
   contents: write
