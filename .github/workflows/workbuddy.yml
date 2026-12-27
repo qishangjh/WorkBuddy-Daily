@@ -38,6 +38,18 @@ jobs:
       - name: Install deps
         run: pip install -r requirements.txt
 
+      - name: Diagnose inputs
+        # 只打印长度与文件大小，不打印任何令牌内容
+        run: |
+          echo "WB_SEED 长度: ${#WB_SEED}"
+          if [ -z "$WB_SEED" ]; then
+            echo "::error::WB_SEED 为空：Settings → Secrets and variables → Actions 里没有名为 WB_SEED 的 Secret，或名字拼写不同"; exit 1
+          fi
+          if [ ! -f .wb_state.enc ]; then
+            echo "::error::仓库里缺少 .wb_state.enc 状态文件"; exit 1
+          fi
+          echo ".wb_state.enc: $(wc -c < .wb_state.enc) 字节"
+
       - name: Restore token state (decrypt .wb_state.enc)
         run: python3 tools/wb_cloud_state.py restore
 
@@ -49,7 +61,6 @@ jobs:
         run: python3 workbuddy_daily.py
 
       - name: Run WorkBuddy Intl（国际版）
-        if: always()
         run: python3 workbuddy_intl_daily.py
 
       - name: Persist token state (encrypted only)
