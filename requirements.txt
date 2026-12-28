@@ -1,4 +1,2 @@
 requests>=2.25.0
 websocket-client>=1.6.0
-
-# debug trigger: verify merged intl accounts (harmless comment)
