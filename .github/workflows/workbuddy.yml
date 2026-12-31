@@ -76,6 +76,10 @@ jobs:
           set -o pipefail
           python3 workbuddy_daily.py 2>&1 | tee /tmp/cn.log
 
+      - name: 启用临期续期（AT 剩余不足 5 天才刷新一次）
+        # 避免一天 3 次 cron 反复轮换同一 RT，和手机端互相作废触发 reuse detection。
+        run: python3 tools/apply_expiry_gate.py
+
       - name: Run WorkBuddy Intl（国际版）
         run: |
           set -o pipefail
